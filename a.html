@@ -190,6 +190,56 @@ const PRODUCTS = [
 // ===================================================
 // 2. 화면 상태
 // ===================================================
+
+const MEASURE_KEY = 'dailyfit.measurements.v1';
+const clone = value => JSON.parse(JSON.stringify(value));
+const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function initialMeasurements() {
+  return { version: 1, products: Object.fromEntries(PRODUCTS.map(p => [p.id, {
+    status: p.measure ? '검수 완료' : '미입력',
+    draft: p.measure ? clone(p.measure) : { cols: [], rows: Object.fromEntries(p.sizes.map(s => [s.size, []])) },
+    approved: p.measure ? clone(p.measure) : null, reason: ''
+  }])) };
+}
+function validMeasure(measure, product) {
+  return !!measure && Array.isArray(measure.cols) && measure.cols.length > 0 &&
+    measure.cols.every(c => typeof c === 'string' && c.trim().length > 0) &&
+    new Set(measure.cols.map(c => c.trim())).size === measure.cols.length &&
+    Object.keys(measure.rows || {}).length === product.sizes.length &&
+    product.sizes.every(({size}) => Array.isArray(measure.rows?.[size]) &&
+      measure.rows[size].length === measure.cols.length &&
+      measure.rows[size].every(n => typeof n === 'number' && Number.isFinite(n) && n >= 1 && n <= 200));
+}
+function readMeasurements() {
+  const raw = localStorage.getItem(MEASURE_KEY);
+  if (raw === null) return initialMeasurements();
+  const data = JSON.parse(raw);
+  if (data?.version !== 1 || !data.products || PRODUCTS.some(p => {
+    const r = data.products[p.id];
+    return !r || !['미입력','검수 대기','검수 완료','수정 요청'].includes(r.status) ||
+      !Array.isArray(r.draft?.cols) || !r.draft.cols.every(c => typeof c === 'string') ||
+      Object.keys(r.draft.rows || {}).length !== p.sizes.length ||
+      !p.sizes.every(s => Array.isArray(r.draft.rows?.[s.size]) && r.draft.rows[s.size].length === r.draft.cols.length) ||
+      (r.approved !== null && !validMeasure(r.approved, p));
+  })) throw new Error('Invalid measurement data');
+  return data;
+}
+
+function approvedMeasure(p) {
+  try { return readMeasurements().products[p.id].approved; }
+  catch (_) { return null; } // Never expose unverified data when storage is unavailable or malformed.
+}
+function refreshMeasurements() {
+  if (state.page !== 'detail') return;
+  const wasOpen = !!document.getElementById('size-guide')?.open;
+  render();
+  if (wasOpen && document.getElementById('size-guide')) openSizeGuide(false);
+}
+window.addEventListener('storage', event => {
+  if (event.key === MEASURE_KEY || event.key === null) refreshMeasurements();
+});
+window.addEventListener('pageshow', refreshMeasurements);
+
 const state = {
   page: "home",          // home | detail | cart | done
   productId: null,
@@ -274,13 +324,13 @@ function HomePage() {
 // 5. 화면: 상품 상세
 // ===================================================
 function DetailPage() {
-  const p = findProduct(state.productId);
+  const p = { ...findProduct(state.productId), measure: approvedMeasure(findProduct(state.productId)) };
   const detailImages = Array.from({ length: 12 }, (_, i) => `<div class="detail-img">상세 이미지 ${i + 1}/12</div>`).join("");
   // 실측 사이즈 표: 상세 이미지 12장 아래, 페이지 맨 아래에 있음
   const sizeTable = p.measure ? `
     <div class="size-table">
       <h4>실측 사이즈 (cm)</h4>
-      <table><tr><th>사이즈</th>${p.measure.cols.map((c) => `<th>${c}</th>`).join("")}</tr>
+      <table><tr><th>사이즈</th>${p.measure.cols.map((c) => `<th>${escapeHTML(c)}</th>`).join("")}</tr>
       ${Object.entries(p.measure.rows).map(([s, v]) => `<tr><td>${s}</td>${v.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("")}
       </table>
     </div>` : "";
@@ -329,7 +379,7 @@ function pickSize(size) {
   trackSizeEvent('size_select');
   render();
 }
-function openSizeGuide() {
+function openSizeGuide(recordEvent = true) {
   const guide = document.getElementById('size-guide');
   if (!guide || guide.open) return;
   guide.onkeydown = (event) => {
@@ -340,7 +390,7 @@ function openSizeGuide() {
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   };
   guide.showModal();
-  trackSizeEvent('size_guide_click');
+  if (recordEvent) trackSizeEvent('size_guide_click');
 }
 function closeSizeGuide() { document.getElementById('size-guide')?.close(); }
 function SizeGuide(p) {
@@ -352,7 +402,7 @@ function SizeGuide(p) {
       <p class="size-guide-product">${p.name}</p>
       <div class="size-guide-table" tabindex="0" role="region" aria-label="실측 사이즈표">
         <table><caption>실측 사이즈 (cm)</caption>
-          <thead><tr><th scope="col">사이즈</th>${p.measure.cols.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
+          <thead><tr><th scope="col">사이즈</th>${p.measure.cols.map(c => `<th scope="col">${escapeHTML(c)}</th>`).join("")}</tr></thead>
           <tbody>${Object.entries(p.measure.rows).map(([size, values]) => `<tr class="${size === state.selectedSize ? 'selected-row' : ''}"><th scope="row">${size}</th>${values.map(value => `<td>${value}</td>`).join("")}</tr>`).join("")}</tbody>
         </table>
       </div>
